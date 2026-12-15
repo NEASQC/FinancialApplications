@@ -76,6 +76,9 @@ class mIQAE:
         self.alpha = kwargs.get("alpha", 0.05)
         self.shots = int(kwargs.get("shots", 100))
         self.mcz_qlm = kwargs.get("mcz_qlm", True)
+        # Good theta: For fake simulation
+        self.fake = kwargs.get("fake", False)
+        self.theta_good = kwargs.get("theta_good", None)
 
         # Creating the grover operator
         self._grover_oracle = grover(
@@ -321,7 +324,7 @@ class mIQAE:
         return [gamma_min, gamma_max]
 
 
-    def miqae(self, epsilon: float = 0.01, shots: int = 100, alpha: float = 0.05):
+    def miqae(self, epsilon: float = 0.01, shots: int = 100, alpha: float = 0.05, **kwargs):
         """
         This function implements Algorithm 1 from the IQAE paper. The result
         is an estimation of the desired probability with precision at least
@@ -345,6 +348,9 @@ class mIQAE:
 
         """
 
+        # Fake simulation
+        fake = kwargs.get("fake", self.fake)
+        theta_good = kwargs.get("theta_good", self.theta_good)
         self.circuit_statistics = {}
         #####################################################
         i = 0
@@ -368,34 +374,52 @@ class mIQAE:
             ri = np.floor(big_k_i * theta_l / (0.5 * np.pi))
 
             #print("alpha_i: ", alpha_i, "n_i_max: ", n_i_max)
+            h_ = 0 # for counting positive outcomes when k is repeated
             while k_i == k:
                 #####################################################
                 shots_ = min(shots, n_i_max - n_)
-                routine = self.quantum_step(k_i)
-                start = time.time()
-                results, circuit, _, _ = get_results(
-                    routine,
-                    linalg_qpu=self.linalg_qpu,
-                    shots=shots_,
-                    qubits=self.index
-                )
-                end = time.time()
-                #print("k: ", k_i, "shots: ", shots_)
-                self.quantum_times.append(end-start)
+                if shots_ == 0:
+                    raise ValueError(
+                        "Number of shots is 0. In AE algortihms is not allowed!!")
+                if fake:
+                    a_ = self.fake_quantum_measure_step(
+                        k,
+                        shots_,
+                        theta_good=theta_good
+                    )
+                else:
+                    # Quantum Routine and Measurement
+                    routine = self.quantum_step(k_i)
+                    start = time.time()
+                    results, circuit, _, _ = get_results(
+                        routine,
+                        linalg_qpu=self.linalg_qpu,
+                        shots=shots_,
+                        qubits=self.index
+                    )
+                    end = time.time()
+                    #print("k: ", k_i, "shots: ", shots_)
+                    self.quantum_times.append(end-start)
+                    a_ = measure_state_probability(results, self.target)
 
                 if k_i not in self.schedule:
                     self.schedule.update({k_i:shots_})
                 else:
                     self.schedule.update({k_i:self.schedule[k_i] + shots_})
 
+                # Accumalate shots and positive outcomes when k not change
                 n_ = n_ + shots_
-                a_ = measure_state_probability(results, self.target)
+                h_ = h_ + round(a_ * shots_)
+                # Computing new probability with accumulated variables
+                a_ = h_ / n_
+                # Computing epsilon using chebysev (chernoff-hoeffding)
                 epsilon_a = mIQAE.chebysev_bound(n_, alpha_i)
                 #print("n_: ", n_, "alpha_i: ", alpha_i, "epsilon_a: ", epsilon_a)
                 a_max = np.minimum(a_ + epsilon_a, 1.0)
                 a_min = np.maximum(a_ - epsilon_a, 0.0)
 
-                gamma_min, gamma_max = mIQAE.confidence_intervals(a_min, a_max, ri)
+                gamma_min, gamma_max = mIQAE.confidence_intervals(
+                    a_min, a_max, ri)
 
                 theta_l = (0.5 * np.pi * ri + gamma_min) / big_k_i
                 theta_u = (0.5 * np.pi * ri + gamma_max) / big_k_i
@@ -405,6 +429,32 @@ class mIQAE:
         [a_l, a_u] = [np.sin(theta_l) ** 2, np.sin(theta_u) ** 2]
         return [a_l, a_u]
 
+    def fake_quantum_measure_step(self, m_k, n_k, theta_good=None):
+        """
+        Simulates a Fake Quantum Amplitude Estimation experiment
+
+        Parameters
+        ----------
+        m_k : int
+            number of Grover operator applications
+        n_k : int
+            number of shots
+
+        Returns
+        -------
+
+        p_k : float
+            probability of getting the Good state
+        """
+        if theta_good is None:
+            raise ValueError("theta_good parameter needed for fake simulation")
+        # Exact probability
+        p_m = np.sin((2 * m_k + 1) * theta_good) ** 2
+        # Binomial experiment using the exact probability
+        outcome_k = np.random.binomial(n_k, p_m)
+        # The experiment should return a measured probability
+        p_k = outcome_k / n_k
+        return p_k
     def quantum_step(self, k):
         r"""
         Create the quantum routine needed for the iqae step
