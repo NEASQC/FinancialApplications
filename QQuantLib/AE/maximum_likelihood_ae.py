@@ -79,6 +79,9 @@ class MLAE:
         self.delta = kwargs.get("delta", 1.0e-6)
         # ns for the brute force optimizer
         self.ns = kwargs.get("ns", 1000)
+        # Good theta: For fake simulation
+        self.fake = kwargs.get("fake", False)
+        self.theta_good = kwargs.get("theta_good", None)
 
         # The schedule of the method
         self.m_k = None
@@ -222,6 +225,34 @@ class MLAE:
         y_ = [n_s] * n_t
         self.schedule = [x_, y_]
 
+    def fake_quantum_measure_step(self, m_k, n_k, theta_good=None):
+        """
+        Simulates a Fake Quantum Amplitude Estimation experiment
+
+        Parameters
+        ----------
+        m_k : int
+            number of Grover operator applications
+        n_k : int
+            number of shots
+
+        Returns
+        -------
+
+        p_k : float
+            probability of getting the Good state
+        """
+        if theta_good is None:
+            raise ValueError("theta_good parameter needed for fake simulation")
+        # Exact probability
+        p_m = np.sin((2 * m_k + 1) * theta_good) ** 2
+        # Binomial experiment using the exact probability
+        outcome_k = np.random.binomial(n_k, p_m)
+        return outcome_k, {}
+        # The experiment should return a measured probability
+        # p_k = outcome_k / n_k
+        # return p_k
+
     def run_step(self, m_k: int, n_k: int) -> int:
         """
         This method executes on step of the MLAE algorithm
@@ -247,12 +278,14 @@ class MLAE:
         # for i in range(m_k):
         #    routine.apply(self._grover_oracle, register)
         start = time.time()
+        if n_k == 0:
+            raise ValueError("Number of shots is 0. In AE algortihms is not allowed!!")
         result, _, _, job = get_results(
             routine, linalg_qpu=self.linalg_qpu, shots=n_k, qubits=self.index
         )
         end = time.time()
         self.quantum_times.append(end-start)
-        h_k = int(measure_state_probability(result, self.target) * n_k)
+        h_k = round(measure_state_probability(result, self.target) * n_k)
         #h_k = int(result["Probability"].iloc[bitfield_to_int(self.target)] * n_k)
         return h_k, routine
 
@@ -376,7 +409,7 @@ class MLAE:
         log_cost = cost_function(angle, m_k, n_k, h_k)
         return log_cost
 
-    def run_schedule(self, schedule):
+    def run_schedule(self, schedule, fake=False, theta_good=None):
         """
         This method execute the run_step method for each pair of values
         of a given schedule.
@@ -386,6 +419,10 @@ class MLAE:
 
         schedule : list of two lists
             the schedule for the algorithm
+        fake : bool
+            Using fake quantum circuit
+        theta_good : float
+            true theta to use when fake is True
 
         Returns
         ----------
@@ -403,14 +440,21 @@ class MLAE:
         h_k = np.zeros(len(m_k), dtype=int)
         # for i in range(len(m_k)):
         for i, _ in enumerate(m_k):
-            h_k[i], circuit = self.run_step(m_k[i], n_k[i])
-            step_circuit_stats = circuit.to_circ().statistics()
+            if fake:
+                h_k[i], step_circuit_stats = self.fake_quantum_measure_step(
+                    m_k[i],
+                    n_k[i],
+                    theta_good=theta_good
+                )
+            else:
+                h_k[i], circuit = self.run_step(m_k[i], n_k[i])
+                step_circuit_stats = circuit.to_circ().statistics()
             step_circuit_stats.update({"n_shots": n_k[i]})
             step_circuit_stats.update({"h_k": h_k[i]})
             self.circuit_statistics.update({m_k[i]: step_circuit_stats})
         return h_k
 
-    def mlae(self, schedule, optimizer):
+    def mlae(self, schedule, optimizer, **kwargs):
         """
         This method executes a complete Maximum Likelihood Algorithm,
         including executing schedule, defining the correspondent cost
@@ -438,7 +482,10 @@ class MLAE:
             partial cost function with the m_k, n_k and h_k fixed to the
             obtained values of the different experiments.
         """
-        h_k = self.run_schedule(schedule)
+        # Fake simulation
+        fake = kwargs.get("fake", self.fake)
+        theta_good = kwargs.get("theta_good", self.theta_good)
+        h_k = self.run_schedule(schedule, fake, theta_good)
         m_k = schedule[0]
         n_k = schedule[1]
         cost_function_partial = partial(self.cost_function, m_k=m_k, n_k=n_k, h_k=h_k)
