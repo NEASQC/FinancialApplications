@@ -77,6 +77,9 @@ class IQAE:
         self.alpha = kwargs.get("alpha", 0.05)
         self.shots = int(kwargs.get("shots", 100))
         self.mcz_qlm = kwargs.get("mcz_qlm", True)
+        # Good theta: For fake simulation
+        self.fake = kwargs.get("fake", False)
+        self.theta_good = kwargs.get("theta_good", None)
 
         # Creating the grover operator
         self._grover_oracle = grover(
@@ -288,7 +291,7 @@ class IQAE:
         # This is the number of calls to the oracle operator (A)
         n_oracle = 2 * n_grover + n_max * (big_t + 1)
         # This is L in the papper
-        big_l = (np.arcsin(2 / shots * np.log(2 * big_t / epsilon))) ** 0.25
+        big_l = (np.arcsin(2 / shots * np.log(2 * big_t / alpha)) ** 0.25)
         k_max = big_l / epsilon / 2
 
         info = {
@@ -356,7 +359,7 @@ class IQAE:
         """
         return np.sqrt(1 / (2 * n_samples) * np.log(2 / gamma))
 
-    def iqae(self, epsilon: float = 0.01, shots: int = 100, alpha: float = 0.05):
+    def iqae(self, epsilon: float = 0.01, shots: int = 100, alpha: float = 0.05, **kwargs):
         """
         This function implements Algorithm 1 from the IQAE paper. The result
         is an estimation of the desired probability with precision at least
@@ -380,6 +383,9 @@ class IQAE:
 
         """
 
+        # Fake simulation
+        fake = kwargs.get("fake", self.fake)
+        theta_good = kwargs.get("theta_good", self.theta_good)
         self.circuit_statistics = {}
         #####################################################
         i = 0
@@ -414,27 +420,41 @@ class IQAE:
             if int(rounds_theta_l) == int(rounds_theta_u):
                 # If they are the same then we can execute the algorithm
                 #####################################################
-                # Quantum Routine and Measurement
-                routine = self.quantum_step(k)
-                start = time.time()
-                results, circuit, _, _ = get_results(
-                    routine, linalg_qpu=self.linalg_qpu, shots=shots, qubits=self.index
-                )
-                end = time.time()
-                self.quantum_times.append(end-start)
-                # time_pdf["m_k"] = k
-                a_ = measure_state_probability(results, self.target)
+                if shots == 0:
+                    raise ValueError(
+                        "Number of shots is 0. In AE algortihms is not allowed!!")
+
+                if fake:
+                    a_ = self.fake_quantum_measure_step(
+                        k,
+                        shots,
+                        theta_good=theta_good
+                    )
+                    step_circuit_stats = {}
+                else:
+                    # Quantum Routine and Measurement
+                    routine = self.quantum_step(k)
+                    start = time.time()
+                    results, circuit, _, _ = get_results(
+                        routine, linalg_qpu=self.linalg_qpu, shots=shots,
+                        qubits=self.index
+                    )
+                    end = time.time()
+                    self.quantum_times.append(end-start)
+                    # time_pdf["m_k"] = k
+                    a_ = measure_state_probability(results, self.target)
+                    step_circuit_stats = circuit.statistics()
                 #####################################################
                 if j == 0:
                     # In the first step we need to store the circuit statistics
-                    step_circuit_stats = circuit.statistics()
+                    #step_circuit_stats = circuit.statistics()
                     step_circuit_stats.update({"n_shots": shots})
                     self.circuit_statistics.update({k: step_circuit_stats})
                     self.schedule.update({k:shots})
 
                 # Aggregate results from different iterations
                 if k == k_old:
-                    h_k = h_k + int(a_ * shots)
+                    h_k = h_k + round(a_ * shots)
                     n_effective = n_effective + shots
                     a_ = h_k / n_effective
                     i = i - 1
@@ -444,10 +464,10 @@ class IQAE:
                     self.schedule.update({k:n_effective})
 
                 else:
-                    h_k = int(a_ * shots)
+                    h_k = round(a_ * shots)
                     n_effective = shots
                     # Store the circuit statistics for new k
-                    step_circuit_stats = circuit.statistics()
+                    #step_circuit_stats = circuit.statistics()
                     step_circuit_stats.update({"n_shots": shots})
                     self.schedule.update({k:shots})
                 self.circuit_statistics.update({k: step_circuit_stats})
@@ -529,6 +549,33 @@ class IQAE:
         for j in range(k):
             routine.apply(self._grover_oracle, wires)
         return routine
+
+    def fake_quantum_measure_step(self, m_k, n_k, theta_good=None):
+        """
+        Simulates a Fake Quantum Amplitude Estimation experiment
+
+        Parameters
+        ----------
+        m_k : int
+            number of Grover operator applications
+        n_k : int
+            number of shots
+
+        Returns
+        -------
+
+        p_k : float
+            probability of getting the Good state
+        """
+        if theta_good is None:
+            raise ValueError("theta_good parameter needed for fake simulation")
+        # Exact probability
+        p_m = np.sin((2 * m_k + 1) * theta_good) ** 2
+        # Binomial experiment using the exact probability
+        outcome_k = np.random.binomial(n_k, p_m)
+        # The experiment should return a measured probability
+        p_k = outcome_k / n_k
+        return p_k
 
     def run(self):
         r"""
