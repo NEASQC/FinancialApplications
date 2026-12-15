@@ -43,8 +43,6 @@ class BAYESQAE:
 
         qpu : QLM solver
             solver for simulating the resulting circuits
-        shots : int
-            number of measurements on each iteration
         mcz_qlm : bool
             for using or not QLM implementation of the multi controlled Z
             gate
@@ -100,7 +98,6 @@ class BAYESQAE:
         self.save_smc_prob = kwargs.get("save_smc_prob", 10)
         self.print_info = kwargs.get("print_info", 10)
         # Shots
-        self.shots = kwargs.get("shots", 1)
         self.warm_shots = kwargs.get("warm_shots", 1)
         self.bayes_shots = kwargs.get("bayes_shots", 1)
         self.control_bayes_shots = kwargs.get("control_bayes_shots", 1)
@@ -361,8 +358,6 @@ class BAYESQAE:
 
         # Number of particles for SMC
         particles = kwargs.get("particles", self.particles)
-        # Number of shots for measuring the quantum device
-        shots = kwargs.get("shots", self.shots)
         # Number of Shots for Non amplification step. Default BAE paper
         warm_shots = kwargs.get("warm_shots", self.warm_shots)
         # Shots for Bayesian Updating. Default BAE paper
@@ -424,6 +419,9 @@ class BAYESQAE:
         # Gives a probability
 
         start = time.time()
+        if warm_shots == 0:
+            raise ValueError(
+                "Number of warm shots is 0. In AE algortihms is not allowed!!")
         if fake:
             warm_outcome = self.fake_quantum_measure_step(
                 warm_control, warm_shots, theta_good)
@@ -489,12 +487,15 @@ class BAYESQAE:
             )
             # Quantum execution using optimal control
             start = time.time()
+            if bayes_shots == 0:
+                raise ValueError(
+                    "Number of bayes_shots is 0. In AE algortihms is not allowed!!")
             if fake:
                 p_m = self.fake_quantum_measure_step(
-                    optimal_control, shots, theta_good)
+                    optimal_control, bayes_shots, theta_good)
             else:
                 p_m, routine = self.quantum_measure_step(
-                    optimal_control, shots)
+                    optimal_control, bayes_shots)
             end = time.time()
             self.quantum_times.append(end-start)
 
@@ -567,7 +568,6 @@ class BAYESQAE:
             "c" : self.c,
             "save_smc_prob" : self.save_smc_prob,
             "print_info" : self.print_info,
-            "shots" : self.shots,
             "warm_shots" : self.warm_shots,
             "bayes_shots" : self.bayes_shots,
             "control_bayes_shots" : self.control_bayes_shots,
@@ -681,6 +681,8 @@ def Metropolis_kernel(theta, m_k, n_k, o_k, **kwargs):
     # First a proposal is needed: for each input theta we sample
     # from a Gaussian distribution with a mean equals to the theta
     new_theta = np.random.normal(theta, c_ * theta.std())
+    # Reduce to one turn [0, 2pi)
+    new_theta = np.mod(new_theta, 2.0 * np.pi)
     # Change from second quadrant to first quadrant
     new_theta = np.where(new_theta > np.pi * 0.5, np.pi -new_theta, new_theta)
     # Change from forth quadrant to first quadrant
@@ -704,13 +706,19 @@ def Metropolis_kernel(theta, m_k, n_k, o_k, **kwargs):
         log_likelihood(new_theta, m_k_, n_k_, o_k_)
         for m_k_, n_k_, o_k_ in zip(m_k, n_k, o_k)
     ]).sum(axis=0)
-    # Compute probability for using input theta or new_theta.
-    # We need to clip probabilities between 0 and 1
-    keep_old_probability = np.exp(like_old - like_new).clip(max=1.0, min=0.0)
-
-    #print("Acceptance: {}".format(
-    #    round((1.0 -keep_old_probability.mean()) * 100)))
-
+    # Probability for accepting the movement. 
+    # the following line is equivalent to: 
+    # p=min(1, L(theta_new/D)/L(theta_old/D))
+    # p is the probability to change from theta_old to theta_new
+    # If L((theta_new/D) > L(theta_old/D) then new theta is better than old
+    # so p=1 and allways the movement is accepted
+    # If L((theta_new/D) < L(theta_old/D) then new theta is worse than old
+    # so p < 1 and the there is a probability of 1.0-p for keeping the old
+    # We use log_likelihoods to avoid float problems
+    change_probability = np.minimum(np.exp(like_new - like_old), 1.0)
+    # Avoid bad probabilities
+    change_probability = change_probability.clip(max=1.0, min=0.0)
+    keep_old_probability = 1.0 - change_probability
     # We select which theta (new or input) depending on the
     # keep_old_probability
     samples = np.random.binomial(1, keep_old_probability)
@@ -740,6 +748,20 @@ def LW_kernel(theta, **kwargs):
     new_std = np.sqrt(1.0 - alpha_lw ** 2) * theta.std()
     # Only mean and standard deviation is used
     new_theta = np.random.normal(new_mean, new_std)
+    # Reduce to one turn [0, 2pi)
+    new_theta = np.mod(new_theta, 2.0 * np.pi)
+
+    # Change from second quadrant to first quadrant
+    new_theta = np.where(new_theta > np.pi * 0.5, np.pi -new_theta, new_theta)
+    # Change from fourth quadrant to first quadrant
+    new_theta = np.where(
+        (new_theta < 0) & (new_theta >= -np.pi * 0.5), -new_theta, new_theta)
+    # Change from third quadrant to first quadrant
+    new_theta = np.where(new_theta < -np.pi * 0.5, np.pi + new_theta, new_theta)
+    # Test: new_theta MUST BE in first quadrant
+    condition = (new_theta < 0) | (new_theta > 0.5* np.pi)
+    if condition.any():
+        raise ValueError("LW Kernel: new thetas outside firs quadrant")
     return new_theta
 
 def bayesian_update(thetas, weights, m_k, n_k, o_k, resample=True, **kwargs):
@@ -938,7 +960,7 @@ def confidence_intervals(thetas, weights, delta):
     weights : list
         SMC Prior distribution of the desired parameter. Weights.
     delta : float
-        Desired confidence level
+        Desired confidence level: 1.0 - delta
 
     Returns
     -------
@@ -948,25 +970,61 @@ def confidence_intervals(thetas, weights, delta):
     theta_upper: float
         Upper value for confidence interval
     """
-    if (weights == 1.0/ weights.size).all():
-        # In this case all the weights has the same probability
-        # So we order thetas
-        index_ = (weights.cumsum() > 0.5 * delta) \
-            & (weights.cumsum() < (1.0 -0.5 * delta))
-        covered_thetas = np.sort(thetas)[index_]
-    else:
-        # Weights has different probability
-        # Ordering data by ascending probability
-        sort_index = np.argsort(weights)[::-1]
-        sort_thetas = thetas[sort_index]
-        sort_weights = weights[sort_index]
-        # Compute cumulative sum
-        cumulative_prob = np.cumsum(sort_weights)
-        # Compute thetas that enclose desired alpha
-        covered_thetas = sort_thetas[
-            (cumulative_prob > 0.5 * delta)
-            & (cumulative_prob < (1.0 - 0.5 * delta))
-        ]
-    theta_l = covered_thetas.min()
-    theta_u = covered_thetas.max()
-    return theta_l, theta_u
+    
+    # Order by theta the weights and the thetas
+    sorted_index = np.argsort(thetas)
+    sorted_thetas = thetas[sorted_index]
+    sorted_weights = weights[sorted_index]    
+    # Select lower theta
+    theta_l = min(
+        sorted_thetas[sorted_weights.cumsum() > 0.5 * delta])
+    # Select upper theta
+    theta_u = min(
+        sorted_thetas[sorted_weights.cumsum() > (1.0 - 0.5 * delta)])    
+    return theta_l, theta_u#, sorted_theta, sorted_weights
+
+# def confidence_intervals(thetas, weights, delta):
+#     """
+#     Computes the confidence intervals for a confidence level delta of a
+#     given SMC probability distribution
+# 
+#     Parameters
+#     ----------
+# 
+#     thetas : list
+#         SMC Prior distribution of the desired parameter. Parameter Values
+#     weights : list
+#         SMC Prior distribution of the desired parameter. Weights.
+#     delta : float
+#         Desired confidence level
+# 
+#     Returns
+#     -------
+# 
+#     theta_lower: float
+#         Lower value for confidence interval
+#     theta_upper: float
+#         Upper value for confidence interval
+#     """
+#     if (weights == 1.0/ weights.size).all():
+#         # In this case all the weights has the same probability
+#         # So we order thetas
+#         index_ = (weights.cumsum() > 0.5 * delta) \
+#             & (weights.cumsum() < (1.0 -0.5 * delta))
+#         covered_thetas = np.sort(thetas)[index_]
+#     else:
+#         # Weights has different probability
+#         # Ordering data by ascending probability
+#         sort_index = np.argsort(weights)[::-1]
+#         sort_thetas = thetas[sort_index]
+#         sort_weights = weights[sort_index]
+#         # Compute cumulative sum
+#         cumulative_prob = np.cumsum(sort_weights)
+#         # Compute thetas that enclose desired alpha
+#         covered_thetas = sort_thetas[
+#             (cumulative_prob > 0.5 * delta)
+#             & (cumulative_prob < (1.0 - 0.5 * delta))
+#         ]
+#     theta_l = covered_thetas.min()
+#     theta_u = covered_thetas.max()
+#     return theta_l, theta_u
