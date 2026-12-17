@@ -423,7 +423,7 @@ class sRQAE:
         
         epsilon = 0.5 * epsilon
         # time_list = []
-        theoretical_epsilon = 0.5 * np.sin(np.pi / (4.0 * (ratio + 2))) ** 2
+        theoretical_epsilon = 0.5 * np.sin(np.pi / (2.0 * (ratio + 2))) ** 2
         k_max = int(
             np.ceil(
                 #np.arcsin(np.sqrt(2 * theoretical_epsilon))
@@ -479,7 +479,7 @@ class sRQAE:
                 -0.5,
             )
             epsilon_amplitude = (amplitude_max - amplitude_min) / 2
-            self.schedule.update({k:n_effective})
+            self.schedule.update({0:n_effective})
             k = int(np.floor(np.pi / (4 * np.arcsin(2 * epsilon_amplitude)) - 0.5))
             big_k = 2 * k + 1
             # print(
@@ -508,11 +508,11 @@ class sRQAE:
                 h_k = 0
                 n_effective = 0
                 shots = min(shots_max, user_shots)
-            shift = -amplitude_min
-            if shift > 0:
-                shift = min(shift, 0.5)
-            if shift < 0:
-                shift = max(shift, -0.5)
+                shift = -amplitude_min
+                if shift > 0:
+                    shift = min(shift, 0.5)
+                if shift < 0:
+                    shift = max(shift, -0.5)
             p_sum = self.run_step(
                 shift=shift, shots=shots, gamma=gamma_i, k=k
             )

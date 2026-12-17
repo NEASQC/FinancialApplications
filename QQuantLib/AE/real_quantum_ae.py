@@ -347,7 +347,7 @@ class RQAE:
         """
         epsilon = 0.5 * epsilon
         # Bounded for the error at each step
-        theoretical_epsilon = 0.5 * np.sin(np.pi / (4.0 * (ratio + 2))) ** 2
+        theoretical_epsilon = 0.5 * np.sin(np.pi / (2.0 * (ratio + 2))) ** 2
         # Maximum amplification
         k_max = int(
             np.ceil(
@@ -460,7 +460,7 @@ class RQAE:
 
         epsilon = 0.5 * epsilon
         # Always need to clean the circuit statistics property
-        theoretical_epsilon = 0.5 * np.sin(np.pi / (4.0 * (ratio + 2))) ** 2
+        theoretical_epsilon = 0.5 * np.sin(np.pi / (2.0 * (ratio + 2))) ** 2
         k_max = int(
             np.ceil(
                 np.arcsin(np.sqrt(2 * theoretical_epsilon))
