@@ -75,7 +75,11 @@ class IQAE:
             self.linalg_qpu = get_qpu("python")
         self.epsilon = kwargs.get("epsilon", 0.01)
         self.alpha = kwargs.get("alpha", 0.05)
-        self.shots = int(kwargs.get("shots", 100))
+        self.shots = int(kwargs.get("shots"))
+        if  self.shots <= 0:
+            raise ValueError(
+                "Shots greater than 0 alloed in AE algorithms"
+            )                
         self.mcz_qlm = kwargs.get("mcz_qlm", True)
         # Good theta: For fake simulation
         self.fake = kwargs.get("fake", False)
@@ -435,6 +439,9 @@ class IQAE:
                     # Quantum Routine and Measurement
                     routine = self.quantum_step(k)
                     start = time.time()
+                    if shots == 0:
+                        raise ValueError(
+                            "Number of shots is 0. In AE algortihms is not allowed!!")
                     results, circuit, _, _ = get_results(
                         routine, linalg_qpu=self.linalg_qpu, shots=shots,
                         qubits=self.index
