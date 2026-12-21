@@ -78,7 +78,7 @@ class IQAE:
         self.shots = int(kwargs.get("shots"))
         if  self.shots <= 0:
             raise ValueError(
-                "Shots greater than 0 alloed in AE algorithms"
+                "Only shots greater than 0 allowed in AE algorithms"
             )                
         self.mcz_qlm = kwargs.get("mcz_qlm", True)
         # Good theta: For fake simulation

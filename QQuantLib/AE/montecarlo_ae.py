@@ -18,6 +18,11 @@ from QQuantLib.qpu.get_qpu import get_qpu
 from QQuantLib.utils.data_extracting import get_results
 from QQuantLib.utils.utils import check_list_type, measure_state_probability
 
+def check_shots(shots):
+    if int(shots) < 1:
+        raise ValueError(
+            "Only shots greater than 0 allowed in AE algorithms"
+        )                
 
 class MCAE:
     """
@@ -62,9 +67,29 @@ class MCAE:
         if self.linalg_qpu is None:
             print("Not QPU was provide. PyLinalg will be used")
             self.linalg_qpu = get_qpu("python")
-
-        self.shots = int(kwargs.get("shots", 100))
+        # Get the shots
+        shots = kwargs.get("shots", None)
+        # Get the epsilon
+        epsilon = kwargs.get("epsilon", None)
+        if (shots is None) == (epsilon is None):
+            raise ValueError("Provide shots OR epsilon (one of them, not both)")
+        # Get the alpha
+        alpha = kwargs.get("alpha", 0.05)
+        self._alpha = alpha
         self.mcz_qlm = kwargs.get("mcz_qlm", True)
+
+        self._shots = None
+        self._epsilon = None
+
+        if shots is not None:
+            self.shots = shots
+        if epsilon is not None:
+            self.epsilon = epsilon
+
+
+
+
+
 
         self.ae_l = None
         self.ae_u = None
@@ -125,6 +150,88 @@ class MCAE:
         """
         self._index = check_list_type(value, int)
 
+    @property
+    def shots(self):
+        """Número de medidas :math:`N`. Asignarlo recalcula ``epsilon``."""
+        return self._shots
+
+    @shots.setter
+    def shots(self, value):
+        check_shots(value)
+        self._shots = int(value)
+        self._epsilon = MCAE.chebysev_bound(self._shots, self._alpha)
+
+    @property
+    def epsilon(self):
+        """Semianchura del intervalo. Si se dio ``shots``, la alcanzable
+        con esos shots; si se dio ``epsilon``, la pedida. Asignarlo
+        recalcula ``shots``."""
+        return self._epsilon
+
+    @epsilon.setter
+    def epsilon(self, value):
+        self._epsilon = value
+        self._shots = MCAE.shots_for_epsilon(value, self._alpha)
+
+    @property
+    def alpha(self):
+        """Probabilidad de fallo. Asignarla recalcula el dato derivado
+        (``epsilon`` si se dio ``shots``, ``shots`` si se dio ``epsilon``)."""
+        return self._alpha
+
+    @alpha.setter
+    def alpha(self, value):
+        self._alpha = value
+        print("Stored epsilon is used. New number of shots is computed")
+        #self.shots = self._shots
+        self.epsilon = self._epsilon
+
+    @staticmethod
+    def chebysev_bound(n_samples: int, alpha: float):
+        """Semianchura del intervalo de Chernoff-Hoeffding.
+
+        .. math::
+            \\epsilon = \\sqrt{\\dfrac{1}{2N}\\ln\\left(\\dfrac{2}{\\alpha}\\right)}
+
+        (El nombre es el de la misma función en IQAE y RQAE.)
+
+        Parameters
+        ----------
+        n_samples : int
+            Número de muestras :math:`N`.
+        alpha : float
+            Probabilidad de fallo.
+
+        Returns
+        -------
+        float
+        """
+        return np.sqrt(1 / (2 * n_samples) * np.log(2 / alpha))
+
+    @staticmethod
+    def shots_for_epsilon(epsilon: float, alpha: float):
+        """Shots mínimos para una semianchura ``epsilon`` con fallo ``alpha``.
+
+        .. math::
+            N = \\left\\lceil \\dfrac{1}{2\\epsilon^2}
+            \\ln\\left(\\dfrac{2}{\\alpha}\\right) \\right\\rceil
+
+        (Inversa de ``chebysev_bound``: ``chebysev_bound(N, alpha) <= epsilon``.)
+
+        Parameters
+        ----------
+        epsilon : float
+            Semianchura deseada (``> 0``).
+        alpha : float
+            Probabilidad de fallo.
+
+        Returns
+        -------
+        int
+        """
+        n_samples = np.log(2 / alpha) / (2 * epsilon**2)
+        # Tolerancia relativa para que un N exacto no suba en uno por redondeo
+        return max(int(np.ceil(n_samples * (1 - 1e-12))), 1)
     #####################################################################
 
     def run(self):
@@ -141,6 +248,7 @@ class MCAE:
 
         #Done Measurements on the oracle
         start = time.time()
+        self.quantum_times = []
         results, circuit, _, _ = get_results(
             self.oracle,
             linalg_qpu=self.linalg_qpu,
@@ -150,8 +258,9 @@ class MCAE:
         end = time.time()
         self.quantum_times.append(end-start)
         self.ae = measure_state_probability(results, self.target)
-        self.ae_l = max(0.0, self.ae - 2.0 / np.sqrt(float(self.shots)))
-        self.ae_u = min(1.0, self.ae + 2.0 / np.sqrt(float(self.shots)))
+        # Now epsilon is computed properly when initialized
+        self.ae_l = max(0.0, self.ae - self.epsilon)
+        self.ae_u = min(1.0, self.ae + self.epsilon)
         self.run_time = end - start
         self.schedule_pdf = pd.DataFrame(
             [[0, self.shots]],
