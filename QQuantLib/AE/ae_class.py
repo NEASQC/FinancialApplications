@@ -111,6 +111,16 @@ class AE:
                 **self.solver_dict
             )
         elif self.ae_type == "CQPEAE":
+            if (
+                self.solver_dict.get("auxiliar_qbits_number", None) is not None
+                and self.solver_dict.get("epsilon", None) is not None 
+                ):
+                print(
+                    "AE with CQPEAE: both epsilon and auxiliar_qbits_number were "
+                    "provided; epsilon = {} is used and auxiliar_qbits_number is "
+                    "ignored for CQPEAE.".format(self.solver_dict["epsilon"])
+                )
+                self.solver_dict.pop("auxiliar_qbits_number")
             self.solver_ae = CQPEAE(
                 self.oracle,
                 target=self.target,
@@ -167,6 +177,16 @@ class AE:
                 **self.solver_dict
             )
         elif self.ae_type == "MCAE":
+            if (
+                self.solver_dict.get("shots", None) is not None
+                and self.solver_dict.get("epsilon", None) is not None 
+                ):
+                print(
+                    "AE with MCAE: both epsilon and shots were "
+                    "provided; epsilon = {} is used and shots is "
+                    "ignored for MCAE.".format(self.solver_dict["epsilon"])
+                )
+                self.solver_dict.pop("shots")
             self.solver_ae = MCAE(
                 self.oracle,
                 target=self.target,
@@ -174,6 +194,7 @@ class AE:
                 **self.solver_dict
             )
         elif self.ae_type == "BAYESQAE":
+            self.solver_dict.pop("shots", None)
             self.solver_ae = BAYESQAE(
                 self.oracle,
                 target=self.target,
